@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Matrix headlight dashboard</title>
+<style>
+:root{--bg:#eceff1;--fg:#14181c;--mut:#56616b;--line:#c5cdd3;--btn:#14181c;--btnfg:#eceff1;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0a0c0f;--fg:#e8ecef;--mut:#8b96a0;--line:#252c33;--btn:#e8ecef;--btnfg:#0a0c0f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0a0c0f;--fg:#e8ecef;--mut:#8b96a0;--line:#252c33;--btn:#e8ecef;--btnfg:#0a0c0f;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+main{max-width:1280px;margin:0 auto;padding:18px 18px 28px}
+h1{font-size:1.7rem;line-height:1.15;margin:0 0 6px;letter-spacing:-.01em}
+p.lead{margin:0 0 6px;color:var(--mut);max-width:62ch}
+h2{font-size:1rem;margin:14px 0 8px;font-weight:650}
+.screen{background:#0d1014;border-radius:14px;padding:10px;overflow:hidden}
+canvas{display:block;width:100%;touch-action:none}
+.pair{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.pair>div{min-width:0}
+@media (max-width:1000px){.pair{grid-template-columns:1fr 1fr}}
+@media (max-width:640px){.pair{grid-template-columns:1fr}}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 4px;align-items:center}
+button{font:inherit;padding:8px 14px;border-radius:999px;border:1.5px solid var(--btn);background:transparent;color:var(--fg);cursor:pointer}
+button[aria-pressed="true"]{background:var(--btn);color:var(--btnfg)}
+button:focus-visible{outline:3px solid #ffb02e;outline-offset:2px}
+button:disabled{opacity:.55;cursor:default}
+.round{width:64px;height:64px;border-radius:50%;padding:0;font-size:.85rem;font-weight:650;display:inline-flex;align-items:center;justify-content:center}
+#bStart{border-color:#2fa866}
+#bStop{border-color:#d9534f}
+#readout{color:var(--mut);min-height:1.5em;margin:6px 0 0}
+.housing{background:#0d1014;border-radius:28px 28px 18px 18px;padding:18px 16px 12px;display:flex;gap:14px;justify-content:center}
+.lamp{flex:1;max-width:330px;text-align:center;color:#8b96a0;font-size:.85rem}
+.lamp canvas{border-radius:12px;background:#0a0c0f;border:1px solid #1c2228}
+.card{background:#0d1014;color:#e8ecef;border-radius:10px;padding:8px 14px;min-width:96px}.card b{display:block;font-size:1.1rem}.card span{font-size:.72rem;opacity:.65}
+.note{color:var(--mut);font-size:.9rem;margin-top:14px;max-width:70ch}
+</style>
+</head>
+<body>
+<main>
+<h1>Matrix headlight dashboard</h1>
+<p class="lead">The camera tracks the toy car. The headlight LEDs under it fade out and the rest stay lit, the same way the ESP32 firmware handles it. Live camera mode shows real data from car_tracker.py; the other modes are the simulator.</p>
+
+<div class="pair">
+  <div>
+    <h2>Camera view</h2>
+    <div class="screen" style="position:relative"><img id="vid" alt="" style="position:absolute;left:10px;top:10px;width:calc(100% - 20px);height:calc(100% - 20px);display:none"><canvas id="cam" style="position:relative"></canvas></div>
+  </div>
+  <div>
+    <h2>Road view</h2>
+    <div class="screen"><canvas id="road"></canvas></div>
+  </div>
+  <div>
+    <h2>Headlight assembly</h2>
+    <div class="housing">
+      <div class="lamp"><canvas id="lampL"></canvas>Left lamp (pin 5)</div>
+      <div class="lamp"><canvas id="lampR"></canvas>Right lamp (pin 19)</div>
+    </div>
+  </div>
+</div>
+<div class="row">
+  <button id="bStart" class="round" aria-label="Start engine">Start</button>
+  <button id="bStop" class="round" aria-label="Stop engine">Stop</button>
+  <button id="bAuto" aria-pressed="true">Auto sweep</button>
+  <button id="bMouse" aria-pressed="false">Move it yourself</button>
+  <button id="bLive" aria-pressed="false">Live camera</button>
+  <button id="bCar" aria-pressed="true">Car lights: ON</button>
+  <button id="bConn">Connect to lights</button>
+  <span id="connState" style="color:var(--mut);font-size:.9rem"></span>
+</div>
+<div class="row" id="sliders" style="gap:22px;align-items:center;flex-wrap:wrap;margin:8px 0">
+  <label>Roof bar brightness <input id="sRoof" type="range" min="0" max="100" value="100"> <b id="vRoof">100%</b></label>
+  <label>Blip threshold, lux above room light <input id="sBlip" type="range" min="10" max="3000" step="10" value="300"> <b id="vBlip">300</b></label>
+</div>
+<p id="readout"></p>
+<div id="stats" class="row"></div>
+
+<p class="note">Pins: left lamp GPIO5, right lamp GPIO19, roof bar GPIO23 (on the servo, GPIO18), rear GPIO27. Each lamp is an 8-LED strip, one LED per camera column. Wired: car_tracker.py owns the USB serial port and serves this page at http://localhost:8000.</p>
+
+<p class="note">Drag the target in either view. Top-down view from your car. Each beam is split into six segments with a near band (bottom matrix row) and a far band (top row). The target’s distance sets which band it shades.</p>
+
+<p class="note">Each lamp’s beam is offset by one column in opposite directions, so the two lamps react differently to the same target. Edge columns clamp instead of wrapping. Fade runs at 40 brightness steps every 10 ms, matching the firmware.</p>
+</main>
+
+<script>
+const N = 8, STEP = 40, TICK = 10, SHIFT = 1;
+const TOP_LO = 0.40, TOP_HI = 0.60;
+const border = [[2,2],[3,2],[4,2],[5,2],[1,3],[6,3],[0,4],[7,4],[1,5],[2,5],[3,5],[4,5],[5,5],[6,5]];
+const mk = () => ({ tc: Array(N).fill(0), tt: Array(N).fill(255), bc: Array(N).fill(0), bt: Array(N).fill(255) });
+const L = mk(), R = mk();
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let mode = location.protocol.indexOf('http') === 0 ? 'live' : (reduced ? 'mouse' : 'auto'), tx = 0.5, ty = 0.5, acc = 0, last = performance.now(), lastText = '';
+const cam = document.getElementById('cam'), cc = cam.getContext('2d');
+const lampL = document.getElementById('lampL'), lampR = document.getElementById('lampR');
+const readout = document.getElementById('readout');
+const road = document.getElementById('road');
+const bAuto = document.getElementById('bAuto'), bMouse = document.getElementById('bMouse');
+
+function setMode(m) {
+  mode = m;
+  bAuto.setAttribute('aria-pressed', m === 'auto');
+  bMouse.setAttribute('aria-pressed', m === 'mouse');
+  document.getElementById('bLive').setAttribute('aria-pressed', m === 'live');
+  const v = document.getElementById('vid');
+  v.style.display = m === 'live' ? 'block' : 'none';
+  if (m === 'live' && !v.getAttribute('src')) v.setAttribute('src', '/video');
+}
+bAuto.onclick = () => setMode('auto');
+bMouse.onclick = () => setMode('mouse');
+setMode(mode);
+
+function sizeCanvas(c, w, h) {
+  const d = window.devicePixelRatio || 1;
+  c.width = Math.round(w * d); c.height = Math.round(h * d);
+  c.style.height = h + 'px';
+  c.getContext('2d').setTransform(d, 0, 0, d, 0, 0);
+}
+function resize() {
+  const w = cam.parentElement.clientWidth - 20;
+  const hh = Math.round(w * (innerWidth > 640 ? 0.8 : 0.6));
+  sizeCanvas(cam, w, hh);
+  sizeCanvas(road, w, hh);
+  const lw = lampL.parentElement.clientWidth;
+  sizeCanvas(lampL, lw, lw / 4); sizeCanvas(lampR, lw, lw / 4);
+}
+addEventListener('resize', resize);
+resize();
+
+cam.addEventListener('pointerdown', e => { setMode('mouse'); cam.setPointerCapture(e.pointerId); move(e); });
+cam.addEventListener('pointermove', move);
+function move(e) {
+  if (mode !== 'mouse') return;
+  const r = cam.getBoundingClientRect();
+  tx = clamp((e.clientX - r.left) / r.width, 0, 1);
+  ty = clamp((e.clientY - r.top) / r.height, 0, 1);
+}
+road.addEventListener('pointerdown', e => { setMode('mouse'); road.setPointerCapture(e.pointerId); moveRoad(e); });
+road.addEventListener('pointermove', moveRoad);
+function moveRoad(e) {
+  if (mode !== 'mouse') return;
+  const r = road.getBoundingClientRect(), w = r.width, h = r.height;
+  const px = e.clientX - r.left, py = e.clientY - r.top;
+  const ex = w / 2, oy = h - 44, fy = h * 0.06, farHalf = w * 0.42;
+  const t = clamp((py - oy) / (fy - oy), 0.18, 0.93);
+  ty = clamp(1 - (t - 0.18) / 0.75, 0, 1);
+  tx = clamp(((px - ex) / t + farHalf) / (farHalf * 2), 0, 1);
+}
+
+function sendCmd(line) {
+  if (writer) writer.write(enc.encode(line + '\n')).catch(() => {});
+  else fetch('/cmd', { method: 'POST', body: line }).catch(() => {});
+}
+document.getElementById('sRoof').oninput = e => { document.getElementById('vRoof').textContent = e.target.value + '%'; sendCmd('B' + e.target.value); };
+document.getElementById('sBlip').oninput = e => { document.getElementById('vBlip').textContent = e.target.value; sendCmd('T' + e.target.value); };
+let carOn = true;
+function sendCar(on) {
+  carOn = on;
+  const b = document.getElementById('bCar');
+  b.textContent = 'Car lights: ' + (on ? 'ON' : 'OFF');
+  b.setAttribute('aria-pressed', on);
+  const line = on ? 'ON' : 'OFF';
+  if (writer) writer.write(enc.encode(line + '\n')).catch(() => {});
+  else fetch('/cmd', { method: 'POST', body: line }).catch(() => {});
+}
+document.getElementById('bCar').onclick = () => sendCar(!carOn);
+let power = 'off', seqStart = 0;
+const bStart = document.getElementById('bStart'), bStop = document.getElementById('bStop');
+function setPowerUi() {
+  bStart.disabled = power !== 'off';
+  bStop.disabled = power !== 'on';
+}
+bStart.onclick = () => { if (power !== 'off') return; power = 'starting'; seqStart = performance.now(); setPowerUi(); sendCar(true); };
+bStop.onclick = () => { if (power !== 'on') return; power = 'stopping'; seqStart = performance.now(); setPowerUi(); sendCar(false); };
+setPowerUi();
+
+function aimMasks(lamp, topOff, botOff, shift) {
+  lamp.tt.fill(255); lamp.bt.fill(255);
+  for (let m = 0; m < N; m++) {
+    const c = clamp(m + shift, 0, N - 1);
+    if (topOff[m]) lamp.tt[c] = 0;
+    if (botOff[m]) lamp.bt[c] = 0;
+  }
+}
+// true = that column is dimmed
+function masksFor(now, col, zone) {
+  const top = Array(N).fill(false), bot = Array(N).fill(false);
+  const e = now - seqStart;
+  if (power === 'off') { top.fill(true); bot.fill(true); }
+  else if (power === 'starting') {
+    if (e < 900) { for (let c = 0; c < N; c++) if (e < c * 130) { top[c] = true; bot[c] = true; } }
+    else if (e < 1560) { const d = 5 - Math.floor((e - 900) / 110); top[d] = true; bot[d] = true; }
+    else if (e >= 1900) { power = 'on'; setPowerUi(); }
+  } else if (power === 'stopping') {
+    for (let c = 0; c < N; c++) if (e >= (5 - c) * 120) { top[c] = true; bot[c] = true; }
+    if (e >= 1120) { power = 'off'; setPowerUi(); }
+  } else {
+    if (zone !== 'bottom') top[col] = true;
+    if (zone !== 'top') bot[col] = true;
+  }
+  return { top, bot };
+}
+
+function aim(lamp, col, zone, shift) {
+  lamp.tt.fill(255); lamp.bt.fill(255);
+  const c = clamp(col + shift, 0, N - 1);
+  if (zone !== 'bottom') lamp.tt[c] = 0;
+  if (zone !== 'top') lamp.bt[c] = 0;
+}
+const stepTo = (c, t) => c < t ? Math.min(t, c + STEP) : Math.max(t, c - STEP);
+function fade(l) {
+  for (let i = 0; i < N; i++) { l.tc[i] = stepTo(l.tc[i], l.tt[i]); l.bc[i] = stepTo(l.bc[i], l.bt[i]); }
+}
+
+function drawLamp(canvas, lamp) {
+  const ctx = canvas.getContext('2d'), s = canvas.clientWidth, hh = canvas.clientHeight, cell = s / N;
+  ctx.clearRect(0, 0, s, hh);
+  for (let c = 0; c < N; c++) {
+    const b = lamp.bc[c], a = b / 255;
+    ctx.beginPath(); ctx.arc((c + 0.5) * cell, hh / 2, cell * 0.36, 0, 7);
+    if (b > 0) {
+      ctx.shadowColor = 'rgba(255,255,255,' + (0.9 * a) + ')'; ctx.shadowBlur = 22 * a;
+      ctx.fillStyle = 'rgb(' + (30 + 225 * a | 0) + ',' + (34 + 221 * a | 0) + ',' + (38 + 217 * a | 0) + ')';
+    } else { ctx.shadowBlur = 0; ctx.fillStyle = '#161b20'; }
+    ctx.fill(); ctx.shadowBlur = 0;
+  }
+}
+function drawLampMatrix(canvas, lamp) {
+  const ctx = canvas.getContext('2d'), s = canvas.clientWidth, cell = s / 8;
+  ctx.clearRect(0, 0, s, s);
+  const dot = (x, y, b, ring) => {
+    const cx = (x + 0.5) * cell, cy = (y + 0.5) * cell;
+    ctx.beginPath(); ctx.arc(cx, cy, cell * 0.3, 0, 7);
+    if (b > 0) {
+      const a = b / 255;
+      ctx.shadowColor = 'rgba(255,255,255,' + (0.9 * a) + ')'; ctx.shadowBlur = 22 * a;
+      ctx.fillStyle = 'rgb(' + (30 + 225 * a | 0) + ',' + (34 + 221 * a | 0) + ',' + (38 + 217 * a | 0) + ')';
+    } else { ctx.shadowBlur = 0; ctx.fillStyle = ring ? '#232a31' : '#161b20'; }
+    ctx.fill(); ctx.shadowBlur = 0;
+  };
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) dot(x, y, 0, false);
+  border.forEach(p => dot(p[0], p[1], 0, true));
+  for (let c = 0; c < N; c++) {
+    dot(c + 1, 4, lamp.bc[c]);
+    if (c >= 1 && c <= 4) dot(c + 1, 3, lamp.tc[c]);
+  }
+}
+
+function drawCam(col, zone) {
+  const w = cam.clientWidth, h = cam.clientHeight, cw = w / N;
+  cc.clearRect(0, 0, w, h);
+  cc.fillStyle = 'rgba(255,176,46,.14)'; cc.fillRect(0, h * TOP_LO, w, h * (TOP_HI - TOP_LO));
+  cc.strokeStyle = '#232a31'; cc.lineWidth = 1;
+  for (let i = 1; i < N; i++) { cc.beginPath(); cc.moveTo(i * cw, 0); cc.lineTo(i * cw, h); cc.stroke(); }
+  cc.strokeStyle = '#4b5661'; cc.lineWidth = 2;
+  [TOP_LO, TOP_HI].forEach(f => { cc.beginPath(); cc.moveTo(0, h * f); cc.lineTo(w, h * f); cc.stroke(); });
+  cc.fillStyle = '#6b7783'; cc.font = '12px "Segoe UI",system-ui,sans-serif';
+  cc.fillText('top row only', 8, 16);
+  cc.fillText('both rows', 8, h * TOP_LO + 16);
+  cc.fillText('bottom row only', 8, h * TOP_HI + 16);
+  const y1 = zone === 'top' ? 0 : zone === 'bottom' ? h * TOP_HI : h * TOP_LO;
+  const y2 = zone === 'top' ? h * TOP_LO : zone === 'bottom' ? h : h * TOP_HI;
+  cc.strokeStyle = '#ffb02e'; cc.lineWidth = 2; cc.strokeRect(col * cw + 1, y1 + 1, cw - 2, y2 - y1 - 2);
+  const px = tx * w, py = ty * h, cwid = Math.max(46, w * 0.07), chei = cwid * 0.5;
+  cc.fillStyle = '#ffb02e';
+  cc.beginPath(); cc.roundRect(px - cwid / 2, py - chei / 2, cwid, chei, 8); cc.fill();
+  cc.fillStyle = '#0d1014';
+  cc.beginPath(); cc.arc(px - cwid * 0.28, py, chei * 0.22, 0, 7); cc.arc(px + cwid * 0.28, py, chei * 0.22, 0, 7); cc.fill();
+}
+
+function drawRoad() {
+  const rc = road.getContext('2d'), w = road.clientWidth, h = road.clientHeight;
+  rc.clearRect(0, 0, w, h);
+  const ex = w / 2, ey = h - 34, oy = ey - 10, fy = h * 0.06;
+  const nearHalf = w * 0.09, farHalf = w * 0.42, roadL = ex - farHalf, cw = (farHalf * 2) / N;
+  rc.fillStyle = '#12161b';
+  rc.beginPath(); rc.moveTo(ex - nearHalf, h); rc.lineTo(ex - farHalf, fy); rc.lineTo(ex + farHalf, fy); rc.lineTo(ex + nearHalf, h); rc.closePath(); rc.fill();
+  rc.strokeStyle = '#2b333b'; rc.lineWidth = 2;
+  rc.beginPath(); rc.moveTo(ex - nearHalf, h); rc.lineTo(ex - farHalf, fy); rc.moveTo(ex + nearHalf, h); rc.lineTo(ex + farHalf, fy); rc.stroke();
+  rc.strokeStyle = '#3a444e';
+  for (let i = 0; i < 9; i++) { const a = i / 9; rc.beginPath(); rc.moveTo(ex, h + (fy - h) * a); rc.lineTo(ex, h + (fy - h) * (a + 0.05)); rc.stroke(); }
+  rc.globalCompositeOperation = 'lighter';
+  [[L, ex - 24], [R, ex + 24]].forEach(([lamp, ox]) => {
+    for (let c = 0; c < N; c++) {
+      const x0 = roadL + c * cw, x1 = x0 + cw;
+      const near = lamp.bc[c] / 255, far = lamp.bc[c] / 255;
+      const quad = (ta, tb, a) => {
+        if (a <= 0.01) return;
+        rc.fillStyle = 'rgba(255,240,205,' + (0.30 * a) + ')';
+        rc.beginPath();
+        rc.moveTo(ox + (x0 - ox) * ta, oy + (fy - oy) * ta);
+        rc.lineTo(ox + (x1 - ox) * ta, oy + (fy - oy) * ta);
+        rc.lineTo(ox + (x1 - ox) * tb, oy + (fy - oy) * tb);
+        rc.lineTo(ox + (x0 - ox) * tb, oy + (fy - oy) * tb);
+        rc.closePath(); rc.fill();
+      };
+      quad(0.04, 0.5, near); quad(0.5, 1, far);
+    }
+  });
+  rc.globalCompositeOperation = 'source-over';
+  rc.fillStyle = '#1d242b'; rc.strokeStyle = '#3a444e'; rc.lineWidth = 2;
+  rc.beginPath(); rc.roundRect(ex - 30, ey - 6, 60, 40, 8); rc.fill(); rc.stroke();
+  [[L, ex - 24], [R, ex + 24]].forEach(([lamp, ox]) => {
+    const a = lamp.bc.reduce((s, v) => s + v, 0) / (N * 255);
+    rc.fillStyle = 'rgb(' + (40 + 215 * a | 0) + ',' + (44 + 211 * a | 0) + ',' + (48 + 207 * a | 0) + ')';
+    rc.beginPath(); rc.arc(ox, ey, 5, 0, 7); rc.fill();
+  });
+  const t = 0.18 + (1 - ty) * 0.75;
+  const cx = ex + ((roadL + tx * farHalf * 2) - ex) * t, cy = oy + (fy - oy) * t;
+  const sw = 14 + (1 - t) * 30, sh = sw * 1.7;
+  rc.fillStyle = '#ffb02e';
+  rc.beginPath(); rc.roundRect(cx - sw / 2, cy - sh / 2, sw, sh, 5); rc.fill();
+  rc.fillStyle = '#fff';
+  rc.beginPath(); rc.arc(cx - sw * 0.28, cy + sh / 2 - 3, Math.max(2, sw * 0.1), 0, 7); rc.arc(cx + sw * 0.28, cy + sh / 2 - 3, Math.max(2, sw * 0.1), 0, 7); rc.fill();
+}
+
+let port = null, writer = null, lastSent = '', lastSentAt = 0;
+let espDirect = null, reader = null, rxBytes = 0, txCount = 0, lastRxAt = 0;
+async function readLoop() {
+  reader = port.readable.getReader();
+  const dec = new TextDecoder(); let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rxBytes += value.length;
+      buf += dec.decode(value);
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (line[0] === '{') { try { espDirect = JSON.parse(line); lastRxAt = performance.now(); } catch (e) {} }
+      }
+    }
+  } catch (e) {} finally { try { reader.releaseLock(); } catch (e) {} reader = null; }
+}
+const bConn = document.getElementById('bConn'), connState = document.getElementById('connState');
+const enc = new TextEncoder();
+bConn.onclick = async () => {
+  if (port) {
+    try { if (reader) await reader.cancel(); } catch (e) {}
+    espDirect = null;
+    try { await writer.close(); } catch (e) {}
+    try { await port.close(); } catch (e) {}
+    port = null; writer = null; bConn.textContent = 'Connect to lights'; connState.textContent = '';
+    return;
+  }
+  if (!('serial' in navigator)) { connState.textContent = 'Web Serial is not available. Use Chrome or Edge.'; return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch (e) {}
+    rxBytes = 0; txCount = 0; lastRxAt = 0;
+    writer = port.writable.getWriter();
+    readLoop();
+    bConn.textContent = 'Disconnect';
+    connState.textContent = 'Connected to the ESP32. Run car_tracker.py with --no-serial so only this page uses the port.';
+  } catch (e) {
+    port = null; writer = null;
+    connState.textContent = e.name === 'SecurityError'
+      ? 'Serial is blocked in this view. Open the page as a downloaded file in Chrome or Edge.'
+      : 'Could not open the port. Close the Python script and Serial Monitor first.';
+  }
+};
+function sendMask(top, bot) {
+  if (!writer && mode === 'live') return;
+  const msg = top.map((v, i) => (v || bot[i]) ? '0' : '1').join('') + '\n';
+  const now = performance.now();
+  if (msg === lastSent && now - lastSentAt < 200) return;
+  lastSent = msg; lastSentAt = now;
+  if (writer) { txCount++; writer.write(enc.encode(msg)).catch(() => {}); }
+  else fetch('/mask', { method: 'POST', body: msg }).catch(() => {});
+}
+
+setInterval(() => {
+  if (!port) return;
+  connState.textContent = 'Connected. ESP32 status: ' + (lastRxAt ? ((performance.now() - lastRxAt) / 1000).toFixed(1) + 's ago' : 'none received') + ', bytes received ' + rxBytes + ', masks sent ' + txCount + ', last mask ' + (lastSent || 'none').trim();
+}, 500);
+let live = null, lastStats = '';
+if (location.protocol === 'file:') connState.textContent = 'Opened as a file. Run car_tracker.py and open http://localhost:8000 instead.';
+document.getElementById('bLive').onclick = () => setMode('live');
+setInterval(() => fetch('/data').then(r => r.json()).then(j => { live = j; }).catch(() => { live = null; }), 100);
+const liveDim = () => live && live.cols ? live.cols.slice() : Array(N).fill(false);
+function updateStats() {
+  const e = espDirect || (live && live.esp ? live.esp : {}), u = k => e[k] === undefined;
+  const c = (k, v) => '<div class="card"><b>' + v + '</b><span>' + k + '</span></div>';
+  const html = [
+    c('ESP32 link', !live ? 'no link' : (live.serial && live.serial.open ? (live.serial.rx_age !== null && live.serial.rx_age < 2 ? 'OK' : 'no data') : 'port closed')),
+    c('Target', live ? (live.tracking ? 'TRACKED' : 'none') : 'no link'),
+    c('Mask (0 = dim)', live ? live.mask : '--'),
+    c('Inclination', u('p') ? '--' : e.p.toFixed(1) + '\u00b0'),
+    c('Roof bar servo', u('s') ? '--' : Math.round(e.s) + '\u00b0'),
+    c('Light tilt', u('d') ? '--' : e.d.toFixed(1) + '\u00b0'),
+    c('Room light avg lux', u('lb') ? '--' : Math.round(e.lb)),
+    c('Roof bar distance', live && live.depth !== undefined ? live.depth + '% near' : '--'),
+    c('Ambient lux', u('l') ? '--' : (e.l < 0 ? 'no sensor' : Math.round(e.l))),
+    c('Front lights', u('b') ? '--' : (e.blip ? 'BLIP' : Math.round(e.b) + '%')),
+    c('Car lights', u('car') ? '--' : (e.car ? 'ON' : 'OFF')),
+    c('Rear light', u('rear') ? '--' : Math.round(e.rear) + '%'),
+    c('IMU', u('imu') ? '--' : (e.imu ? 'OK' : 'missing')),
+    c('BH1750', u('bh') ? '--' : (e.bh ? 'OK' : 'missing'))
+  ].join('');
+  if (html !== lastStats) { stats.innerHTML = html; lastStats = html; }
+}
+const stats = document.getElementById('stats');
+function frame(now) {
+  const dt = Math.min(100, now - last); last = now;
+  if (mode === 'auto') {
+    const t = now / 1000;
+    tx = 0.5 + 0.45 * Math.sin(t * 0.8);
+    ty = 0.5 + 0.46 * Math.sin(t * 0.33 + 1);
+  } else if (mode === 'live' && live && live.box) {
+    tx = (live.box[0] + live.box[2]) / 2;
+    ty = (live.box[1] + live.box[3]) / 2;
+  }
+  const col = clamp(Math.floor(tx * N), 0, N - 1);
+  const zone = ty < TOP_LO ? 'top' : ty > TOP_HI ? 'bottom' : 'both';
+  const sim = masksFor(now, col, zone);
+  const m = mode === 'live' ? { top: liveDim(), bot: liveDim() } : sim;
+  aimMasks(L, m.top, m.bot, SHIFT);
+  aimMasks(R, m.top, m.bot, -SHIFT);
+  acc += dt;
+  while (acc >= TICK) { fade(L); fade(R); acc -= TICK; }
+  drawCam(col, zone);
+  drawLamp(lampL, L); drawLamp(lampR, R);
+  drawRoad();
+  updateStats();
+  sendMask(m.top, m.bot);
+  const txt = power === 'off' ? 'Engine off.' : power === 'starting' ? 'Starting up.' : power === 'stopping' ? 'Shutting down.' : 'Column ' + (col + 1) + ', ' + (zone === 'both' ? 'middle zone: both rows dim' : zone + ' zone: ' + zone + ' row dims');
+  if (txt !== lastText) { readout.textContent = txt; lastText = txt; }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
