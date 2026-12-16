@@ -4,7 +4,7 @@ A low-cost segmented-LED adaptive headlight prototype. A laptop runs an OpenCV v
 
 Project report: `Intelligent_Headlight_Control_Report_FINAL.docx` (BTECH CPT 301, Atlas SkillTech University).
 
-## Team
+## Team X
 
 - Leric Raju (2409308), project lead, vision pipeline
 - Mohammed Yusuf (2410309), ESP32 firmware and hardware integration
